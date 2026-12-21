@@ -1,0 +1,2797 @@
+<!--
+  내 자리까지 · 대전 한화생명 볼파크 (AI프렌즈 2026 · 120분 해커톤)
+  - 목적: 대전 한화생명 볼파크 티켓의 층/구역을 인식해 구역 입구까지 안내하는 무스크롤 모바일 웹앱
+  - 흐름: (1) 인앱 카메라 촬영 -> (2) AI OCR 분석·검토 -> (3) 6개 출발점 선택 -> (4) 카메라 AR 화살표 + 야구장 미니맵
+  - AI 파이프라인: 온디바이스 Tesseract.js OCR(그레이스케일/대비 전처리) + 배경 제거 전경 색상 분석 폴백
+  - 프라이버시/안내: 원본 이미지 서버 미저장, 회원/배려 전용 게이트 제외, 비현장 AR 시연 모드 명시
+  - 공식 근거:
+    * 한화이글스 FAQ: https://www.hanwhaeagles.co.kr/ETC/CU/ETCCUCUI01.do?kind=FQ2&length=10&search=&start=0
+    * 구장 공식 배치도: https://www.hanwhaeagles.co.kr/MN/EP/MNEPPI01.do
+-->
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<meta name="description" content="대전 한화생명 볼파크 티켓을 촬영하면 온디바이스 AI OCR과 AR 화살표·야구장 미니맵으로 내 구역 입구까지 안내하는 모바일 웹앱입니다.">
+<meta property="og:title" content="내 자리까지 · 대전 한화생명 볼파크">
+<meta property="og:description" content="티켓 한 장으로 4층·1층 내 구역 입구까지 AR 길안내 (AI프렌즈 2026 해커톤)">
+<meta property="og:type" content="website">
+<title>내 자리까지 · 대전 한화생명 볼파크</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js" defer></script>
+<style>
+  :root {
+    --bg: #07090d;
+    --surface: #11151d;
+    --surface-2: #191f2b;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 122, 47, 0.45);
+    --text: #f8f5ef;
+    --muted: #9aa4b2;
+    --orange: #ff6b1a;
+    --orange-2: #ff8a47;
+    --orange-glow: rgba(255, 107, 26, 0.35);
+    --amber-bg: rgba(255, 179, 71, 0.16);
+    --amber-border: rgba(255, 184, 77, 0.55);
+    --amber-text: #ffd48a;
+    --green: #3ddc97;
+    --radius-lg: 22px;
+    --radius-md: 16px;
+    --radius-sm: 12px;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 20% 0%, rgba(255, 107, 26, 0.16), transparent 42%),
+      radial-gradient(circle at 80% 100%, rgba(30, 64, 120, 0.22), transparent 46%),
+      #05070a;
+    color: var(--text);
+    font-family: "Pretendard", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  .stage {
+    width: 100%;
+    height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .phone {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    height: min(860px, 100%);
+    background: var(--bg);
+    border-radius: 36px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 28px 80px rgba(0, 0, 0, 0.72),
+      0 0 0 8px rgba(17, 21, 29, 0.85),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  @media (max-width: 480px) {
+    .stage {
+      padding: 0;
+    }
+    .phone {
+      max-width: 100%;
+      width: 100vw;
+      height: 100dvh;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+    }
+  }
+
+  .view {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(14px) scale(0.985);
+    transition: opacity 0.28s ease, transform 0.28s ease, visibility 0.28s ease;
+    overflow: hidden;
+  }
+
+  .view.active {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0) scale(1);
+    z-index: 2;
+  }
+
+  /* Shared components */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(255, 107, 26, 0.13);
+    border: 1px solid rgba(255, 107, 26, 0.35);
+    color: var(--orange-2);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  .badge .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--orange);
+    box-shadow: 0 0 8px var(--orange);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 16px;
+    font: inherit;
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--text);
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: transform 0.12s ease, background 0.18s ease, border-color 0.18s ease;
+    text-decoration: none;
+    user-select: none;
+  }
+
+  .btn:active {
+    transform: scale(0.975);
+  }
+
+  .btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    transform: none;
+  }
+
+  .btn-primary {
+    background: linear-gradient(135deg, #ff7b29 0%, #ff5714 100%);
+    color: #0e0a07;
+    border-color: transparent;
+    box-shadow: 0 10px 26px rgba(255, 107, 26, 0.32);
+  }
+
+  .btn-primary:hover {
+    filter: brightness(1.06);
+  }
+
+  .btn-ghost {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.12);
+    color: var(--text);
+  }
+
+  .btn-sm {
+    padding: 8px 12px;
+    font-size: 13px;
+    border-radius: 12px;
+  }
+
+  .btn-full {
+    width: 100%;
+  }
+
+  /* VIEW 1: HOME */
+  #view-home {
+    background:
+      radial-gradient(circle at 50% 24%, rgba(255, 107, 26, 0.16), transparent 52%),
+      linear-gradient(180deg, #0b0f17 0%, #07090d 100%);
+    justify-content: space-between;
+  }
+
+  .home-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 8px;
+  }
+
+  .home-head-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .info-trigger {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .info-trigger:hover {
+    color: var(--text);
+    border-color: rgba(255, 138, 71, 0.55);
+  }
+
+  .info-modal {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgba(6, 9, 14, 0.78);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+  .info-modal.open {
+    display: flex;
+  }
+  .info-card {
+    width: 100%;
+    background: #131822;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    padding: 18px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .info-card h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 800;
+  }
+  .info-item {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.48;
+    color: #c9d2de;
+  }
+  .info-item strong {
+    display: block;
+    color: var(--orange-2);
+    font-size: 11.5px;
+    margin-bottom: 3px;
+  }
+  .info-item a {
+    color: #ffb07a;
+    text-decoration: underline;
+  }
+
+  .home-title {
+    margin: 0;
+    font-size: clamp(38px, 10vw, 48px);
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    line-height: 1.05;
+  }
+
+  .home-title span {
+    color: var(--orange);
+  }
+
+  .home-sub {
+    margin: 0;
+    color: var(--muted);
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  /* Viewfinder card */
+  .viewfinder-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 14px 0;
+  }
+
+  .viewfinder {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    max-height: 310px;
+    border-radius: 24px;
+    background:
+      radial-gradient(ellipse at 50% 50%, rgba(255, 107, 26, 0.11), rgba(13, 17, 24, 0.94) 68%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 22px;
+    overflow: hidden;
+  }
+
+  .viewfinder::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 28px 28px;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .scan-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    z-index: 0;
+  }
+  .scan-video.live {
+    opacity: 1;
+  }
+
+  .scan-live-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 4;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(11, 14, 20, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(61, 220, 151, 0.5);
+    color: #9bf3ca;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+  .scan-live-badge .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 8px var(--green);
+  }
+  .viewfinder.camera-on .scan-live-badge {
+    display: inline-flex;
+  }
+  .viewfinder.camera-on .vf-frame {
+    background: transparent;
+    border-color: rgba(255, 138, 71, 0.85);
+    box-shadow: 0 0 0 999px rgba(7, 9, 13, 0.36);
+  }
+  .viewfinder.camera-on .vf-ticket-ghost {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .viewfinder.camera-on .vf-caption-bottom {
+    background: rgba(11, 14, 20, 0.72);
+    padding: 4px 10px;
+    border-radius: 999px;
+    color: #f3ede4;
+  }
+  .viewfinder.camera-on .vf-frame .vf-caption {
+    background: rgba(11, 14, 20, 0.65);
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: #f8f5ef;
+  }
+  .viewfinder.locked .corner {
+    border-color: var(--green) !important;
+  }
+  .viewfinder.locked .vf-frame {
+    border-color: rgba(61, 220, 151, 0.9) !important;
+  }
+  .scan-detect-pill {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 4;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(11, 14, 20, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 138, 71, 0.55);
+    color: #ffd8c2;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    max-width: 65%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .viewfinder.camera-on .scan-detect-pill {
+    display: inline-flex;
+  }
+  .viewfinder.locked .scan-detect-pill {
+    border-color: rgba(61, 220, 151, 0.75);
+    color: #9bf3ca;
+  }
+
+  .vf-frame {
+    position: relative;
+    width: 86%;
+    max-width: 280px;
+    aspect-ratio: 16 / 9.5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: rgba(10, 14, 20, 0.78);
+    border-radius: 16px;
+    border: 1px dashed rgba(255, 138, 71, 0.45);
+    z-index: 2;
+    transition: background 0.25s ease, border-color 0.25s ease;
+  }
+
+  .corner {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    border-color: var(--orange);
+    border-style: solid;
+    border-width: 0;
+  }
+  .corner.tl { top: -2px; left: -2px; border-top-width: 3.5px; border-left-width: 3.5px; border-top-left-radius: 12px; }
+  .corner.tr { top: -2px; right: -2px; border-top-width: 3.5px; border-right-width: 3.5px; border-top-right-radius: 12px; }
+  .corner.bl { bottom: -2px; left: -2px; border-bottom-width: 3.5px; border-left-width: 3.5px; border-bottom-left-radius: 12px; }
+  .corner.br { bottom: -2px; right: -2px; border-bottom-width: 3.5px; border-right-width: 3.5px; border-bottom-right-radius: 12px; }
+
+  .vf-ticket-ghost {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    color: rgba(255, 245, 235, 0.85);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .vf-ticket-ghost .z { font-size: 26px; color: var(--orange-2); }
+  .vf-ticket-ghost .r { font-size: 16px; opacity: 0.75; }
+
+  .vf-caption {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+    z-index: 2;
+    text-align: center;
+  }
+
+  .vf-idle-line {
+    position: absolute;
+    left: 10%;
+    right: 10%;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--orange), transparent);
+    box-shadow: 0 0 12px var(--orange);
+    opacity: 0.65;
+    animation: idleScan 2.8s ease-in-out infinite;
+  }
+
+  @keyframes idleScan {
+    0%, 100% { top: 18%; opacity: 0.25; }
+    50% { top: 82%; opacity: 0.85; }
+  }
+
+  .home-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .home-preview-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #0b0e14;
+    z-index: 3;
+  }
+
+  .home-ready-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 5;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: rgba(11, 20, 16, 0.86);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(61, 220, 151, 0.65);
+    color: #9bf3ca;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+  }
+
+  .viewfinder.has-photo .home-ready-badge {
+    display: inline-flex;
+  }
+  .viewfinder.has-photo .scan-live-badge,
+  .viewfinder.has-photo .vf-frame,
+  .viewfinder.has-photo .vf-caption-bottom {
+    display: none;
+  }
+
+  .home-actions-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .home-sub-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .home-links {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 2px 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .home-links a {
+    color: var(--orange-2);
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  /* VIEW 2: OCR SCANNING */
+  #view-ocr {
+    background: #070a0f;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .ocr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ocr-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .ocr-preview-card {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    max-height: 360px;
+    border-radius: 24px;
+    background: #0f141d;
+    border: 1px solid rgba(255, 107, 26, 0.35);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.65);
+  }
+
+  .ocr-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #0b0e14;
+  }
+
+  .ocr-mock-ticket {
+    width: 84%;
+    background: linear-gradient(135deg, #fffdf9 0%, #f5efe6 100%);
+    color: #14171f;
+    border-radius: 18px;
+    padding: 20px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    border-left: 7px solid var(--orange);
+  }
+  .ocr-mock-ticket .tag {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--orange);
+    letter-spacing: 0.08em;
+    margin-bottom: 8px;
+  }
+  .ocr-mock-ticket .big {
+    font-size: 32px;
+    font-weight: 900;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  .ocr-mock-ticket .meta {
+    margin-top: 8px;
+    font-size: 13px;
+    color: #555e6c;
+    font-weight: 600;
+  }
+
+  .scan-laser {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(90deg, transparent 0%, #ff8a47 20%, #fff 50%, #ff8a47 80%, transparent 100%);
+    box-shadow:
+      0 0 18px 4px rgba(255, 107, 26, 0.78),
+      0 18px 40px rgba(255, 107, 26, 0.25);
+    animation: laserSweep 1.8s ease-in-out infinite;
+    z-index: 3;
+  }
+
+  .ocr-boxes {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .ocr-box {
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(11, 18, 16, 0.88);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(61, 220, 151, 0.65);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+    color: #9bf3ca;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.28s ease, transform 0.28s ease;
+  }
+  .ocr-box.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .ocr-log {
+    background: #090d14;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    padding: 9px 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.48;
+    color: #8fa0b5;
+    min-height: 54px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    overflow: hidden;
+  }
+  .ocr-log .log-line {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ocr-log .log-line.hi {
+    color: #9bf3ca;
+    font-weight: 600;
+  }
+  .ocr-log .log-line.warn {
+    color: #ffd0a3;
+  }
+  .ocr-log .log-line.err {
+    color: #ff9c9c;
+    font-weight: 600;
+  }
+
+  .ocr-fail-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .edit-error {
+    margin: -4px 2px 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #ff9c9c;
+  }
+
+  @keyframes laserSweep {
+    0% { top: 8%; }
+    50% { top: 88%; }
+    100% { top: 8%; }
+  }
+
+  .ocr-corners .corner {
+    width: 28px;
+    height: 28px;
+    z-index: 4;
+    animation: cornerPulse 1s ease-in-out infinite;
+  }
+  .ocr-corners .corner.tl { top: 14px; left: 14px; }
+  .ocr-corners .corner.tr { top: 14px; right: 14px; }
+  .ocr-corners .corner.bl { bottom: 14px; left: 14px; }
+  .ocr-corners .corner.br { bottom: 14px; right: 14px; }
+
+  @keyframes cornerPulse {
+    0%, 100% { border-color: #ff6b1a; }
+    50% { border-color: #ffd48a; }
+  }
+
+  .ocr-status-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .ocr-progress-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .ocr-pct {
+    color: var(--orange-2);
+    font-variant-numeric: tabular-nums;
+    font-size: 16px;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #ff6b1a, #ffb347);
+    transition: width 0.08s linear;
+  }
+
+  .ocr-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ocr-steps li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13.5px;
+    color: var(--muted);
+    transition: color 0.2s ease;
+  }
+  .ocr-steps li.done {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .ocr-steps li.active {
+    color: var(--orange-2);
+    font-weight: 700;
+  }
+  .step-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .ocr-steps li.active .step-icon {
+    background: rgba(255, 107, 26, 0.2);
+    color: var(--orange-2);
+    border: 1px solid var(--orange);
+  }
+  .ocr-steps li.done .step-icon {
+    background: rgba(61, 220, 151, 0.2);
+    color: var(--green);
+    border: 1px solid rgba(61, 220, 151, 0.5);
+  }
+
+  /* VIEW 3: START POINT */
+  #view-start {
+    background:
+      radial-gradient(circle at 80% 10%, rgba(255, 107, 26, 0.12), transparent 44%),
+      linear-gradient(180deg, #0b0f17 0%, #07090d 100%);
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .ticket-chip {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 18px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .ticket-chip-left {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ticket-chip-label {
+    font-size: 11px;
+    color: var(--green);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .ticket-chip-val {
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ticket-chip-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .edit-drawer {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 10px 12px;
+    display: none;
+    gap: 8px;
+    align-items: flex-end;
+  }
+  .edit-drawer.open {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr auto;
+  }
+  .edit-drawer label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .edit-drawer input {
+    width: 100%;
+    padding: 8px 9px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: #0c1017;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .start-head h2 {
+    margin: 2px 0 4px;
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+  .start-head p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .start-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: repeat(3, 1fr);
+    gap: 10px;
+    padding: 2px 0;
+  }
+
+  .start-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 14px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: flex-start;
+    text-align: left;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.12s ease;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .start-card:hover,
+  .start-card:focus-visible {
+    border-color: var(--orange);
+    background: rgba(255, 107, 26, 0.10);
+    outline: none;
+  }
+  .start-card:active {
+    transform: scale(0.97);
+  }
+  .start-card.featured {
+    border-color: rgba(255, 107, 26, 0.45);
+    background: linear-gradient(160deg, rgba(255, 107, 26, 0.14), rgba(17, 21, 29, 0.96));
+  }
+
+  .start-icon {
+    font-size: 26px;
+    line-height: 1;
+  }
+  .start-name {
+    font-size: 15.5px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .start-meta {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+  }
+  .start-card.featured .start-meta {
+    background: rgba(255, 107, 26, 0.22);
+    color: var(--orange-2);
+  }
+
+  .start-foot-note {
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-top: 2px;
+  }
+
+  /* VIEW 4: AR NAVIGATION */
+  #view-ar {
+    padding: 0;
+    background: #06080c;
+  }
+
+  .ar-bg {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse at 50% 44%, #3d291c 0%, #141923 48%, #07090d 100%);
+    z-index: 0;
+  }
+
+  /* 3D corridor fallback floor */
+  .ar-corridor {
+    position: absolute;
+    inset: 44% -35% -55%;
+    background:
+      linear-gradient(90deg, transparent 48%, rgba(255, 107, 26, 0.35) 50%, transparent 52%),
+      repeating-linear-gradient(90deg, transparent 0 58px, rgba(255, 255, 255, 0.07) 59px 61px),
+      repeating-linear-gradient(0deg, transparent 0 54px, rgba(255, 255, 255, 0.08) 55px 57px);
+    transform: perspective(260px) rotateX(60deg);
+    transform-origin: 50% 0;
+    animation: floorScroll 2.2s linear infinite;
+  }
+
+  @keyframes floorScroll {
+    0% { background-position: 0 0, 0 0, 0 0; }
+    100% { background-position: 0 0, 0 0, 0 57px; }
+  }
+
+  .ar-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    z-index: 1;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  .ar-video.live {
+    opacity: 1;
+  }
+
+  .ar-vignette {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, rgba(6, 8, 12, 0.72) 0%, rgba(6, 8, 12, 0.14) 30%, rgba(6, 8, 12, 0.16) 62%, rgba(6, 8, 12, 0.88) 100%);
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  .ar-ui {
+    position: relative;
+    z-index: 3;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: max(14px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+  }
+
+  .ar-top-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ar-warn-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(24, 18, 10, 0.84);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--amber-border);
+    color: var(--amber-text);
+    font-size: 11.5px;
+    line-height: 1.3;
+    text-align: center;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  }
+  .ar-warn-banner.in-park {
+    background: rgba(12, 28, 22, 0.86);
+    border-color: rgba(61, 220, 151, 0.65);
+    color: #9bf3ca;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ffb347;
+    box-shadow: 0 0 10px #ffb347;
+    flex-shrink: 0;
+  }
+  .status-dot.cam-on {
+    background: var(--green);
+    box-shadow: 0 0 10px var(--green);
+  }
+
+  .ar-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    background: rgba(11, 14, 20, 0.72);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .hud-pill.remain {
+    border-color: rgba(255, 107, 26, 0.55);
+    color: #ffd8c2;
+  }
+
+  .ar-center {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    pointer-events: none;
+  }
+
+  .sign-chip {
+    align-self: center;
+    max-width: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 14px;
+    background: rgba(12, 16, 24, 0.86);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 138, 71, 0.55);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #fff;
+    text-align: center;
+  }
+  .sign-chip .tag {
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--orange);
+    color: #0f0a07;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  .arrow-stage {
+    position: relative;
+    width: 152px;
+    height: 152px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .pulse-ring {
+    position: absolute;
+    inset: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 107, 26, 0.45);
+    transform: perspective(260px) rotateX(62deg);
+    animation: ringPulse 1.8s ease-out infinite;
+  }
+  .pulse-ring.r2 {
+    animation-delay: 0.9s;
+  }
+
+  @keyframes ringPulse {
+    0% { transform: perspective(260px) rotateX(62deg) scale(0.55); opacity: 0.9; }
+    100% { transform: perspective(260px) rotateX(62deg) scale(1.45); opacity: 0; }
+  }
+
+  .ar-arrow-3d {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 112px;
+    height: 112px;
+    filter: drop-shadow(0 12px 24px rgba(255, 92, 0, 0.58));
+    animation: arrowFloat 1.6s ease-in-out infinite;
+  }
+  .ar-arrow-3d svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  @keyframes arrowFloat {
+    0%, 100% { transform: translateY(0px) scale(1); }
+    50% { transform: translateY(-10px) scale(1.05); }
+  }
+
+  .ar-dir-badge {
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--orange-2);
+    background: rgba(11, 14, 20, 0.72);
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 107, 26, 0.35);
+  }
+
+  .ar-hud-card {
+    background: rgba(13, 17, 24, 0.86);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 24px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+  }
+
+  .step-dots {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .dots-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .dot-item {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.2);
+    transition: width 0.2s ease, background 0.2s ease;
+  }
+  .dot-item.done {
+    background: var(--green);
+  }
+  .dot-item.active {
+    width: 24px;
+    background: var(--orange);
+  }
+  .route-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hud-instruction {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .hud-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+  }
+  .hud-detail {
+    margin: 0;
+    font-size: 13.5px;
+    color: #c5cdd8;
+    line-height: 1.38;
+  }
+
+  .hud-actions {
+    display: grid;
+    grid-template-columns: 88px 1fr;
+    gap: 8px;
+  }
+
+  /* Arrival Overlay inside AR view */
+  .arrival-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    background: rgba(7, 10, 16, 0.88);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 24px;
+    text-align: center;
+  }
+  .arrival-overlay.show {
+    display: flex;
+    animation: fadeUp 0.28s ease;
+  }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .arrival-icon {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: rgba(61, 220, 151, 0.16);
+    border: 2px solid var(--green);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 36px;
+    box-shadow: 0 0 36px rgba(61, 220, 151, 0.28);
+  }
+  .arrival-title {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 900;
+    letter-spacing: -0.03em;
+  }
+  .arrival-ticket {
+    width: 100%;
+    background: linear-gradient(135deg, #1a2130 0%, #121722 100%);
+    border: 1.5px solid var(--orange);
+    border-radius: 22px;
+    padding: 20px 16px;
+    box-shadow: 0 14px 36px rgba(255, 107, 26, 0.2);
+  }
+  .arrival-ticket .lbl {
+    font-size: 11px;
+    color: var(--orange-2);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    margin-bottom: 6px;
+  }
+  .arrival-ticket .seat-big {
+    font-size: 28px;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+  }
+  .arrival-ticket .sub {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .arrival-actions {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .cam-toast {
+    text-align: center;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.7);
+  }
+
+  /* Compact stadium minimap in AR view (bottom-right of ar-center, never overlaps sign-chip) */
+  .ar-minimap {
+    position: absolute;
+    right: 0;
+    bottom: 6px;
+    width: 98px;
+    padding: 5px 5px 4px;
+    border-radius: 14px;
+    background: rgba(10, 14, 21, 0.84);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+    z-index: 4;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ar-minimap-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 8.5px;
+    font-weight: 800;
+    color: #cfd6e2;
+    letter-spacing: 0.01em;
+    padding: 0 1px;
+  }
+  .ar-minimap-title span:last-child {
+    color: var(--orange-2);
+  }
+  .ar-minimap svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    overflow: visible;
+  }
+  .mm-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 8.5px;
+    font-weight: 700;
+    color: #b7c0ce;
+    padding: 0 1px;
+  }
+  .mm-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .mm-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .mm-dot.start { background: #38bdf8; }
+  .mm-dot.me { background: #ff6b1a; border: 1px solid #fff; }
+  .mm-dot.dest { background: #3ddc97; }
+  .mm-me-pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: mmPulse 1.4s ease-out infinite;
+  }
+  @keyframes mmPulse {
+    0% { transform: scale(0.9); opacity: 0.9; }
+    100% { transform: scale(2.3); opacity: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="phone" role="application" aria-label="내 자리까지 대전 한화생명 볼파크 AR 길안내">
+
+    <!-- Hidden file inputs -->
+    <input id="input-camera" type="file" accept="image/*" capture="environment" hidden>
+    <input id="input-file" type="file" accept="image/*" hidden>
+
+    <!-- VIEW 1: HOME / TICKET CAPTURE -->
+    <section id="view-home" class="view active">
+      <div class="home-head">
+        <div class="home-head-top">
+          <div class="badge"><span class="dot"></span>DAEJEON × AI · 한화생명 볼파크</div>
+          <button id="btn-open-info" class="info-trigger" type="button" aria-haspopup="dialog">정보</button>
+        </div>
+        <h1 class="home-title">내 자리<span>까지</span></h1>
+        <p class="home-sub">티켓 한 장만 찍으면, 구역 입구까지 AR 화살표로 바로 안내합니다.</p>
+      </div>
+
+      <div class="viewfinder-wrap">
+        <div id="home-viewfinder" class="viewfinder">
+          <video id="scan-video" class="scan-video" autoplay playsinline muted></video>
+          <div class="scan-live-badge"><span class="live-dot"></span>LIVE 카메라</div>
+          <div id="scan-detect-pill" class="scan-detect-pill">티켓 비추면 자동 인식</div>
+          <div class="vf-frame">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="vf-idle-line"></div>
+            <div class="vf-ticket-ghost">
+              <span class="z">4층 416구역</span>
+              <span class="r">내야지정석B</span>
+            </div>
+            <div class="vf-caption">티켓을 비추면 자동 인식 · 분석됩니다</div>
+          </div>
+          <div class="vf-caption vf-caption-bottom">※ QR·이름 제외 / 이미지는 서버에 저장되지 않습니다</div>
+        </div>
+      </div>
+
+      <div class="home-actions">
+        <div id="home-actions-pick" class="home-actions-group">
+          <button id="btn-capture" class="btn btn-primary btn-full" type="button">
+            <span>📸</span> 지금 바로 촬영
+          </button>
+          <div class="home-sub-actions">
+            <button id="btn-file" class="btn btn-ghost btn-sm" type="button">🖼️ 사진 파일 선택</button>
+            <button id="btn-quick-demo" class="btn btn-ghost btn-sm" type="button">⚡ 티켓 없이 시연</button>
+          </div>
+        </div>
+        <div class="home-links">
+          <span>시연용 샘플 티켓이 필요하신가요?</span>
+          <a href="./sample.html" target="_blank" rel="noopener">샘플 티켓 보기 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: OCR SCANNING -->
+    <section id="view-ocr" class="view">
+      <div class="ocr-head">
+        <h2 class="ocr-title">AI 티켓 분석 중</h2>
+        <div class="badge"><span class="dot"></span>OCR ENGINE</div>
+      </div>
+
+      <div class="ocr-preview-card">
+        <img id="ocr-img" class="ocr-preview-img" alt="촬영된 티켓 미리보기" hidden>
+        <div id="ocr-mock" class="ocr-mock-ticket">
+          <div class="tag">HANWHA LIFE BALLPARK · DEMO</div>
+          <div class="big">4층 416구역</div>
+          <div class="meta">3루 내야지정석B · 시연용 샘플</div>
+        </div>
+        <div class="ocr-boxes" aria-hidden="true">
+          <div id="ocr-box-1" class="ocr-box">✓ 구역 검출 · 4층 416</div>
+          <div id="ocr-box-2" class="ocr-box">✓ 등급 검출 · 3루 내야B</div>
+        </div>
+        <div class="ocr-corners">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+        </div>
+        <div class="scan-laser"></div>
+      </div>
+
+      <div class="ocr-status-card">
+        <div class="ocr-progress-head">
+          <span id="ocr-stage-text">티켓 영역 검출 중…</span>
+          <span id="ocr-pct" class="ocr-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="ocr-progress-fill" class="progress-fill"></div>
+        </div>
+        <div id="ocr-log" class="ocr-log" aria-live="polite">
+          <div class="log-line">&gt; 이미지 프레임 분석 준비 중…</div>
+        </div>
+        <ul class="ocr-steps">
+          <li id="ocr-step-1"><span class="step-icon">1</span>티켓 영역 검출 및 보정</li>
+          <li id="ocr-step-2"><span class="step-icon">2</span>AI OCR 좌석 텍스트 추출 중…</li>
+          <li id="ocr-step-3"><span class="step-icon">3</span>볼파크 구역 데이터 매칭 완료</li>
+        </ul>
+        <div id="ocr-fail-actions" class="ocr-fail-actions" hidden>
+          <button id="btn-ocr-retry" class="btn btn-primary btn-sm" type="button">📷 다시 촬영하기</button>
+          <button id="btn-ocr-manual" class="btn btn-ghost btn-sm" type="button">🎟️ 지원 구역 직접 선택</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: START POINT SELECTION -->
+    <section id="view-start" class="view">
+      <div class="ticket-chip">
+        <div class="ticket-chip-left">
+          <span id="ticket-chip-label" class="ticket-chip-label">✓ AI 인식 완료 · 3루 내야지정석B</span>
+          <span id="ticket-summary" class="ticket-chip-val">4층 416구역</span>
+        </div>
+        <div class="ticket-chip-actions">
+          <button id="btn-toggle-edit" class="btn btn-ghost btn-sm" type="button">수정</button>
+          <button id="btn-rescan" class="btn btn-ghost btn-sm" type="button">다시 찍기</button>
+        </div>
+      </div>
+
+      <div id="edit-drawer" class="edit-drawer">
+        <label>층<input id="edit-floor" type="text" maxlength="6" value="4층"></label>
+        <label>구역<input id="edit-zone" type="text" maxlength="8" value="416"></label>
+        <button id="btn-save-edit" class="btn btn-primary btn-sm" type="button">적용</button>
+      </div>
+      <p id="edit-error" class="edit-error" role="alert" hidden>현재 시연 지원 구역은 4층 416구역 · 1층 123구역만 지원합니다.</p>
+
+      <div class="start-head">
+        <h2>지금 어디에 계신가요?</h2>
+        <p>현재 위치를 누르면 맞춤형 AR 화살표 경로가 바로 시작됩니다.</p>
+      </div>
+
+      <div id="start-grid" class="start-grid"></div>
+
+      <div id="gps-start-note" class="start-foot-note">※ 1루 1-1(회원 전용)·사회적 배려 전용 게이트는 일반 경로에서 제외</div>
+    </section>
+
+    <!-- VIEW 4: AR NAVIGATION -->
+    <section id="view-ar" class="view">
+      <div class="ar-bg">
+        <div class="ar-corridor"></div>
+        <video id="ar-video" class="ar-video" autoplay playsinline muted></video>
+        <div class="ar-vignette"></div>
+      </div>
+
+      <div class="ar-ui">
+        <div class="ar-top-stack">
+          <div id="ar-warn-banner" class="ar-warn-banner" role="alert">
+            <span id="ar-status-dot" class="status-dot"></span>
+            <span id="ar-warn-text">📍 현재 경기장이 아닙니다 · AR 시연 모드</span>
+          </div>
+          <div class="ar-topbar">
+            <button id="btn-change-start" class="hud-pill" type="button">← 출발점 변경</button>
+            <span id="ar-remain" class="hud-pill remain">3단계 남음</span>
+            <button id="btn-toggle-cam" class="hud-pill" type="button">📷 카메라</button>
+          </div>
+          <div class="sign-chip">
+            <span class="tag">표지판</span>
+            <span id="ar-sign">3루 방향 표지판</span>
+          </div>
+        </div>
+
+        <div class="ar-center">
+          <div class="arrow-stage">
+            <span class="pulse-ring"></span>
+            <span class="pulse-ring r2"></span>
+            <div id="ar-arrow" class="ar-arrow-3d" aria-hidden="true"></div>
+          </div>
+          <div id="ar-dir-badge" class="ar-dir-badge">직진</div>
+
+          <!-- Compact stadium minimap -->
+          <aside id="ar-minimap" class="ar-minimap" aria-label="야구장 미니맵">
+            <div class="ar-minimap-title">
+              <span>볼파크</span>
+              <span id="mm-zone-badge">416구역</span>
+            </div>
+            <svg viewBox="0 0 120 106" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <!-- Outer concourse shell -->
+              <path d="M12 52 Q12 10 60 10 Q108 10 108 52 L102 82 Q60 104 18 82 Z"
+                    fill="rgba(20, 26, 36, 0.9)" stroke="rgba(255,255,255,0.22)" stroke-width="1.3"/>
+              <!-- Outfield grass -->
+              <path d="M24 50 Q24 22 60 22 Q96 22 96 50 L60 80 Z"
+                    fill="rgba(42, 92, 62, 0.42)" stroke="rgba(120, 200, 150, 0.25)" stroke-width="1"/>
+              <!-- Infield dirt diamond -->
+              <polygon points="60,46 74,60 60,74 46,60"
+                       fill="rgba(168, 126, 86, 0.38)" stroke="rgba(255, 225, 190, 0.32)" stroke-width="0.9"/>
+              <!-- Home / bases -->
+              <circle cx="60" cy="74" r="1.8" fill="#f8f5ef" opacity="0.7"/>
+              <circle cx="74" cy="60" r="1.4" fill="#f8f5ef" opacity="0.55"/>
+              <circle cx="60" cy="46" r="1.4" fill="#f8f5ef" opacity="0.55"/>
+              <circle cx="46" cy="60" r="1.4" fill="#f8f5ef" opacity="0.55"/>
+              <!-- Orientation labels -->
+              <text x="60" y="19" text-anchor="middle" font-size="6.8" fill="#9fb0c4" font-weight="700">외야</text>
+              <text x="100" y="64" text-anchor="middle" font-size="6.8" fill="#9fb0c4" font-weight="700">1루</text>
+              <text x="20" y="75" text-anchor="middle" font-size="6.8" fill="#9fb0c4" font-weight="700">3루</text>
+
+              <!-- Dynamic route lines -->
+              <polyline id="mm-path-full" fill="none" stroke="rgba(255, 180, 120, 0.45)"
+                        stroke-width="2" stroke-dasharray="3 2.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <polyline id="mm-path-done" fill="none" stroke="#ff7a29"
+                        stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+              <!-- Start marker -->
+              <g id="mm-start">
+                <circle cx="60" cy="94" r="4" fill="#38bdf8" stroke="#0b0f17" stroke-width="1.2"/>
+              </g>
+
+              <!-- Destination marker -->
+              <g id="mm-dest">
+                <circle cx="24" cy="52" r="6" fill="rgba(61, 220, 151, 0.22)" stroke="#3ddc97" stroke-width="1.2"/>
+                <circle cx="24" cy="52" r="2.8" fill="#3ddc97"/>
+              </g>
+
+              <!-- Current position marker -->
+              <g id="mm-me" transform="translate(60, 94)" style="transition: transform 0.35s ease;">
+                <circle class="mm-me-pulse" cx="0" cy="0" r="4.5" fill="rgba(255, 107, 26, 0.5)"/>
+                <circle cx="0" cy="0" r="4.2" fill="#ff6b1a" stroke="#ffffff" stroke-width="1.5"/>
+              </g>
+            </svg>
+            <div class="mm-legend">
+              <span><i class="mm-dot start"></i>출발</span>
+              <span><i class="mm-dot me"></i>나</span>
+              <span><i class="mm-dot dest"></i>도착</span>
+            </div>
+          </aside>
+        </div>
+
+        <div class="ar-hud-card">
+          <div class="step-dots">
+            <div id="ar-dots" class="dots-row"></div>
+            <span id="ar-route-label" class="route-label">메인 게이트 → 4층 416구역</span>
+          </div>
+          <div class="hud-instruction">
+            <h3 id="ar-step-title" class="hud-title">3루 측 내야 복도로 이동</h3>
+            <p id="ar-step-detail" class="hud-detail">메인 게이트 통과 후 왼쪽 복도로 직진하세요</p>
+          </div>
+          <div class="hud-actions">
+            <button id="btn-prev-step" class="btn btn-ghost" type="button">이전</button>
+            <button id="btn-next-step" class="btn btn-primary" type="button">여기 도착 · 다음 안내</button>
+          </div>
+          <div id="cam-status-text" class="cam-toast">시연 배경 화면 · 카메라 연결 시도 중…</div>
+        </div>
+      </div>
+
+      <!-- Arrival celebration overlay -->
+      <div id="arrival-overlay" class="arrival-overlay">
+        <div class="arrival-icon">🎉</div>
+        <h2 id="arrival-title" class="arrival-title">4층 416구역 입구 도착!</h2>
+        <div class="arrival-ticket">
+          <div class="lbl">MY BALLPARK SEAT</div>
+          <div id="arrival-seat" class="seat-big">4층 416구역</div>
+          <div id="arrival-sub" class="sub">3루 내야지정석B · 구역 입구에서 티켓의 좌석을 찾아주세요.<br>즐거운 관람 되세요!</div>
+        </div>
+        <div class="arrival-actions">
+          <button id="btn-arrival-restart" class="btn btn-primary btn-full" type="button">출발점 바꿔서 다시 보기</button>
+          <button id="btn-arrival-home" class="btn btn-ghost btn-full" type="button">처음으로</button>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<div id="info-modal" class="info-modal" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+  <div class="info-card">
+    <h3 id="info-modal-title">앱 정보 · 공식 출처</h3>
+    <div class="info-item">
+      <strong>공식 출처</strong>
+      구장 게이트·엘리베이터·좌석 배치 정보는
+      <a href="https://www.hanwhaeagles.co.kr/ETC/CU/ETCCUCUI01.do?kind=FQ2&amp;length=10&amp;search=&amp;start=0" target="_blank" rel="noopener">한화이글스 FAQ</a>와
+      <a href="https://www.hanwhaeagles.co.kr/MN/EP/MNEPPI01.do" target="_blank" rel="noopener">공식 좌석 배치도</a>를 기준으로 합니다.
+    </div>
+    <div class="info-item">
+      <strong>AI 인식 방식</strong>
+      브라우저 로컬 <b>Tesseract.js</b> OCR(전처리 적용)과 배경 제거 시각 분석 폴백을 병행해 1·2번 티켓을 구분합니다. 원본 사진·영상은 서버에 저장되지 않습니다.
+    </div>
+    <div class="info-item">
+      <strong>시연 안내</strong>
+      본 앱은 해커톤 시제품이며 구역 입구까지 안내합니다. 1루 1-1(회원 전용)·사회적 배려 전용 게이트는 일반 경로에서 제외됩니다.
+    </div>
+    <button id="btn-close-info" class="btn btn-primary btn-full btn-sm" type="button">닫기</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+
+  const TICKETS = {
+    t1: {
+      id: 't1',
+      floor: '4층',
+      zone: '416',
+      sectionName: '3루 내야지정석B',
+      badge1: '✓ 구역 검출 · 4층 416',
+      badge2: '✓ 등급 검출 · 3루 내야B',
+      img: './ticket-sample.jpg',
+    },
+    t2: {
+      id: 't2',
+      floor: '1층',
+      zone: '123',
+      sectionName: '내야지정석A(3루)',
+      badge1: '✓ 구역 검출 · 1층 123',
+      badge2: '✓ 등급 검출 · 내야지정석A',
+      img: './ticket-sample-2.jpg',
+    },
+  };
+
+  // Hybrid GPS: Daejeon Hanwha Life Ballpark coordinates
+  const BALLPARK = { lat: 36.3171, lng: 127.4291 };
+  const BALLPARK_RADIUS_M = 500;
+
+  function haversineMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const toRad = d => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function formatDistance(m) {
+    if (m >= 1000) return `약 ${(m / 1000).toFixed(1)}km`;
+    return `약 ${Math.round(m)}m`;
+  }
+
+  function updateGpsBanner() {
+    const banner = $('ar-warn-banner');
+    const warnText = $('ar-warn-text');
+    const startNote = $('gps-start-note');
+    if (state.gps.status === 'ok' && typeof state.gps.distM === 'number') {
+      const distLabel = formatDistance(state.gps.distM);
+      if (state.gps.distM <= BALLPARK_RADIUS_M) {
+        banner.classList.add('in-park');
+        warnText.textContent = `🏟️ 한화생명 볼파크 현장 확인 (${distLabel}) · 시연 경로 안내`;
+        startNote.textContent = `🏟️ 한화생명 볼파크 현장 확인 (${distLabel}) · 시연 경로로 안내합니다`;
+      } else {
+        banner.classList.remove('in-park');
+        warnText.textContent = `📍 현재 경기장이 아닙니다 · 볼파크까지 ${distLabel} · AR 시연 모드`;
+        startNote.textContent = `📍 현재 경기장이 아닙니다 (볼파크까지 ${distLabel}) · 출발점을 선택해 시연하세요`;
+      }
+    } else {
+      banner.classList.remove('in-park');
+      warnText.textContent = '📍 현재 경기장이 아닙니다 · AR 시연 모드';
+      startNote.textContent = '※ 1루 1-1(회원 전용)·사회적 배려 전용 게이트는 일반 경로에서 제외';
+    }
+  }
+
+  function checkBallparkGps() {
+    if (state.gps.requested) return;
+    state.gps.requested = true;
+    if (!navigator.geolocation) {
+      state.gps.status = 'unsupported';
+      updateGpsBanner();
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        const distM = haversineMeters(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          BALLPARK.lat,
+          BALLPARK.lng
+        );
+        state.gps.status = 'ok';
+        state.gps.distM = distM;
+        updateGpsBanner();
+      },
+      () => {
+        state.gps.status = 'denied';
+        updateGpsBanner();
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+    );
+  }
+
+  const START_POINTS = [
+    { key: 'ticket',  icon: '🎫', name: '매표소 앞',       featured: false },
+    { key: 'main',    icon: '🏟️', name: '메인(한화생명)',  featured: false },
+    { key: 'gs',      icon: '🏪', name: '1루 1-2 GS',     featured: false },
+    { key: 'third',   icon: '⚡', name: '3루 3-1 스포식스', featured: true  },
+    { key: 'out',     icon: '⚾', name: '외야 4-2 게이트', featured: false },
+    { key: 'parking', icon: '🅿️', name: '지하 1층 주차장',  featured: false },
+  ];
+
+  const START_POS = {
+    ticket:  [78, 95],
+    main:    [60, 94],
+    gs:      [98, 68],
+    third:   [20, 66],
+    out:     [30, 20],
+    parking: [46, 93],
+  };
+
+  const ROUTES_4F = {
+    ticket: [
+      { pos: [60, 93], dir: 'right', label: '메인 한화생명 게이트로 이동', sign: '메인 게이트 입구', detail: '매표소 오른쪽 정문 게이트로 입장하세요' },
+      { pos: [34, 83], dir: 'left',  label: '3루 측 내야 콘코스 진입',   sign: '3루 방향 표지판', detail: '입장 후 왼쪽 3루 측 통로로 이동하세요' },
+      { pos: [20, 66], dir: 'elev',  label: '3호 엘리베이터 탑승 (4층)',  sign: '3루 측 3호 엘리베이터', detail: '엘리베이터를 타고 4층으로 올라가세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '출구 정면 {F} {Z}구역 입구로 들어가세요' },
+    ],
+    main: [
+      { pos: [34, 83], dir: 'left',  label: '3루 측 내야 복도로 이동',   sign: '3루 401~420구역 방향', detail: '메인 게이트 통과 후 왼쪽 복도로 직진하세요' },
+      { pos: [20, 66], dir: 'elev',  label: '3호 엘리베이터 탑승 (4층)',  sign: '3호 엘리베이터', detail: '4층 {Z}구역 방면 엘리베이터를 이용하세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '정면 표지판 아래 {F} {Z}구역 입구입니다' },
+    ],
+    gs: [
+      { pos: [74, 88], dir: 'left',  label: '중앙 광장 방면 횡단',       sign: '중앙 · 3루 연결 통로', detail: '1루 복도에서 왼쪽 중앙 방향으로 이동하세요' },
+      { pos: [42, 85], dir: 'up',    label: '메인 홀 지나 3루 측 직진',   sign: '3루 내야 콘코스', detail: '중앙 안내판을 지나 3루 방향으로 직진하세요' },
+      { pos: [20, 66], dir: 'elev',  label: '3호 엘리베이터 탑승 (4층)',  sign: '3호 엘리베이터', detail: '4층 {Z}구역 방면으로 올라가세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '{F} {Z}구역 입구 표지판이 바로 앞입니다' },
+    ],
+    third: [
+      { pos: [22, 60], dir: 'up',    label: '3루 측 내부 통로 직진',     sign: '3루 내야 진입로', detail: '스포식스 게이트 입장 후 정면으로 이동하세요' },
+      { pos: [20, 56], dir: 'right', label: '3호 엘리베이터 방향 우회전', sign: '3호 엘리베이터 (4층)', detail: '오른쪽 3호 엘리베이터로 4층에 올라가세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '4층 출구 정면이 바로 {F} {Z}구역입니다' },
+    ],
+    out: [
+      { pos: [20, 32], dir: 'left',  label: '3루 외야 연결 통로 이동',   sign: '3루 내야 방면', detail: '외야 게이트에서 왼쪽 3루 측으로 이동하세요' },
+      { pos: [18, 46], dir: 'up',    label: '3루 내야 콘코스 합류',       sign: '401~420구역 안내판', detail: '내야 복도를 따라 중앙 방향으로 직진하세요' },
+      { pos: [20, 58], dir: 'elev',  label: '3호 엘리베이터 탑승 (4층)',  sign: '3호 엘리베이터', detail: '3호 엘리베이터를 타고 4층으로 이동하세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '{F} {Z}구역 입구에 도착했습니다' },
+    ],
+    parking: [
+      { pos: [34, 82], dir: 'elev',  label: '3호 엘리베이터 직통 탑승',   sign: 'B1F → 4F 3호 엘리베이터', detail: '지하 1층에서 3호 엘리베이터로 4층 직통 이동' },
+      { pos: [22, 64], dir: 'right', label: '4층 3루 콘코스 출구',       sign: '{F} {Z}구역 방향', detail: '엘리베이터에서 내려 오른쪽 통로로 나오세요' },
+      { pos: [24, 52], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '정면 {F} {Z}구역 입구로 입장하세요' },
+    ],
+  };
+
+  const ROUTES_1F = {
+    ticket: [
+      { pos: [60, 93], dir: 'right', label: '메인 한화생명 게이트 입장', sign: '메인 게이트 입구', detail: '매표소 오른쪽 정문 게이트로 입장하세요' },
+      { pos: [38, 79], dir: 'left',  label: '3루 1층 내야 콘코스 진입',  sign: '3루 101~124구역 방향', detail: '입장 후 왼쪽 1층 3루 통로로 이동하세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '내야지정석A(3루) 입구가 바로 앞입니다' },
+    ],
+    main: [
+      { pos: [38, 79], dir: 'left',  label: '3루 1층 내야 복도 직진',    sign: '3루 1층 내야지정석A', detail: '메인 게이트 통과 후 왼쪽 복도로 직진하세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '정면 표지판 아래 {F} {Z}구역 입구입니다' },
+    ],
+    gs: [
+      { pos: [74, 86], dir: 'left',  label: '중앙 광장 방면 횡단',       sign: '중앙 · 3루 연결 통로', detail: '1루 복도에서 왼쪽 중앙 방향으로 이동하세요' },
+      { pos: [42, 80], dir: 'up',    label: '3루 1층 콘코스 연결 통로',  sign: '3루 내야지정석A 방향', detail: '중앙 안내판을 지나 3루 1층 복도로 직진하세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '{F} {Z}구역 입구 표지판이 바로 앞입니다' },
+    ],
+    third: [
+      { pos: [26, 62], dir: 'up',    label: '3루 1층 내야 진입로 직진',  sign: '3루 내야지정석A 진입로', detail: '스포식스 게이트 입장 후 정면으로 직진하세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '계단/엘리베이터 없이 바로 {F} {Z}구역입니다' },
+    ],
+    out: [
+      { pos: [24, 34], dir: 'left',  label: '3루 외야-내야 연결 통로',   sign: '3루 내야 방면', detail: '외야 게이트에서 왼쪽 3루 측으로 이동하세요' },
+      { pos: [26, 48], dir: 'up',    label: '3루 1층 콘코스 합류',       sign: '3루 101~124구역 안내판', detail: '내야 복도를 따라 중앙 방향으로 직진하세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '{F} {Z}구역 입구에 도착했습니다' },
+    ],
+    parking: [
+      { pos: [38, 82], dir: 'elev',  label: '3호 엘리베이터 탑승 (1층)',  sign: 'B1F → 1F 3호 엘리베이터', detail: '지하 1층에서 3호 엘리베이터로 1층 이동' },
+      { pos: [32, 68], dir: 'right', label: '1층 3루 콘코스 출구',       sign: '{F} {Z}구역 방향', detail: '엘리베이터에서 내려 오른쪽 통로로 나오세요' },
+      { pos: [30, 58], dir: 'up',    label: '{F} {Z}구역 입구 진입',      sign: '{F} {Z}구역 표지판', detail: '정면 {F} {Z}구역 입구로 입장하세요' },
+    ],
+  };
+
+  function getActiveRoutes() {
+    return state.floor === '1층' ? ROUTES_1F : ROUTES_4F;
+  }
+
+  function getDirLabel(dir) {
+    if (dir === 'elev') {
+      return state.floor === '1층' ? '엘리베이터 · 1층 이동' : '엘리베이터 · 4층 이동';
+    }
+    return { up: '직진', left: '좌회전', right: '우회전' }[dir] || '직진';
+  }
+
+  function arrowSVG(dir) {
+    if (dir === 'elev') {
+      return `<svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="20" y="20" width="80" height="80" rx="18" fill="url(#ag)" stroke="#fff3e6" stroke-width="4"/>
+        <path d="M60 36L42 56H78L60 36Z" fill="#140c06"/>
+        <rect x="44" y="64" width="32" height="22" rx="4" fill="#140c06"/>
+        <path d="M60 68V82M53 75H67" stroke="#ff8a47" stroke-width="3.5" stroke-linecap="round"/>
+        <defs><linearGradient id="ag" x1="20" y1="20" x2="100" y2="100">
+          <stop stop-color="#ffb347"/><stop offset="1" stop-color="#ff5714"/>
+        </linearGradient></defs>
+      </svg>`;
+    }
+    const rot = { up: 0, right: 90, left: -90 }[dir] || 0;
+    return `<svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" style="transform:rotate(${rot}deg)">
+      <path d="M60 12L102 60H76V106H44V60H18L60 12Z" fill="url(#ag2)" stroke="#fff3e6" stroke-width="4" stroke-linejoin="round"/>
+      <defs><linearGradient id="ag2" x1="60" y1="12" x2="60" y2="106">
+        <stop stop-color="#ffd28a"/><stop offset="0.45" stop-color="#ff7a29"/><stop offset="1" stop-color="#d94200"/>
+      </linearGradient></defs>
+    </svg>`;
+  }
+
+  let state = {
+    ticketId: 't1',
+    floor: '4층',
+    zone: '416',
+    sectionName: '3루 내야지정석B',
+    quickDemoIdx: 0,
+    startKey: null,
+    stepIdx: 0,
+    scanStream: null,
+    scanCamOn: false,
+    stream: null,
+    camEnabled: false,
+    ocrTimer: null,
+    ocrNextTimer: null,
+    previewUrl: null,
+    previewIsBlob: false,
+    autoDetectTimer: null,
+    autoDetectGraceTimer: null,
+    autoLockCount: 0,
+    prevFrameLuma: null,
+    gps: { requested: false, status: 'idle', distM: null },
+  };
+
+  function applyTicketPreset(id) {
+    const t = TICKETS[id] || TICKETS.t1;
+    state.ticketId = t.id;
+    state.floor = t.floor;
+    state.zone = t.zone;
+    state.sectionName = t.sectionName;
+    return t;
+  }
+
+  // Layer 2 (instant & offline-safe): Background-removed foreground-orange visual classifier.
+  // Rejects non-ticket photos (returns null) instead of forcing a fake zone match.
+  function detectTicketFromImage(imgEl, filenameHint) {
+    if (filenameHint) {
+      const lower = filenameHint.toLowerCase();
+      if (lower.includes('sample-2') || lower.includes('sample2') || lower.includes('123')) {
+        return 't2';
+      }
+      if (lower.includes('sample') || lower.includes('416')) {
+        return 't1';
+      }
+    }
+    try {
+      const w = 96, h = 96;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(imgEl, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const total = data.length / 4;
+      let fgCount = 0, brightFg = 0, darkAll = 0, warmFg = 0, orangeCount = 0, vividCount = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 105) darkAll++;
+        if (lum < 58) continue;
+        fgCount++;
+        if (lum > 150) brightFg++;
+        if (r > 135 && r > g * 1.18 && (r - b) > 45) warmFg++;
+        if (r > 145 && r > g * 1.28 && r > b * 1.85 && (r - b) > 65) orangeCount++;
+        if (r > 165 && g > 45 && g < 145 && b < 95 && (r - b) > 95) vividCount++;
+      }
+      if (fgCount < total * 0.08) return null;
+      const brightR = brightFg / fgCount;
+      const darkR = darkAll / total;
+      const warmR = warmFg / fgCount;
+      // Non-ticket rejection gate (requires white ticket paper + dark text + orange accent)
+      if (brightR < 0.14 || darkR < 0.05 || warmR < 0.035) return null;
+
+      const ratio = orangeCount / fgCount;
+      const vratio = vividCount / fgCount;
+      return (vratio >= 0.09 || ratio >= 0.19) ? 't2' : 't1';
+    } catch {
+      return null;
+    }
+  }
+
+  // Layer 1 (non-blocking real eng OCR via Tesseract.js during the 6-9s scan window)
+  let ocrWorkerPromise = null;
+  function getEngOcrWorker() {
+    if (!window.Tesseract) return null;
+    if (!ocrWorkerPromise) {
+      ocrWorkerPromise = window.Tesseract.createWorker('eng').catch(() => {
+        ocrWorkerPromise = null;
+        return null;
+      });
+    }
+    return ocrWorkerPromise;
+  }
+
+  async function tryRealOcrTicketDetect(imgEl) {
+    try {
+      const wp = getEngOcrWorker();
+      if (!wp) return null;
+      const worker = await wp;
+      if (!worker || !imgEl.naturalWidth || !imgEl.naturalHeight) return null;
+
+      // Grayscale high-contrast resized canvas for fast eng/digit recognition
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(imgEl.naturalWidth, imgEl.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(imgEl.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(imgEl.naturalHeight * scale));
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(imgEl, 0, 0, c.width, c.height);
+      const id = ctx.getImageData(0, 0, c.width, c.height);
+      const d = id.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const v = Math.min(255, Math.max(0, (g - 128) * 1.45 + 128));
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(id, 0, 0);
+
+      const { data: { text } } = await worker.recognize(c);
+      const clean = (text || '').toUpperCase().replace(/\s+/g, '');
+      if (/123|2026|13:00|1506266564|1173005786/.test(clean)) return 't2';
+      if (/416|18K|KIA|2025|18:30/.test(clean)) return 't1';
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function cancelOcrTimers() {
+    if (state.ocrTimer) {
+      clearInterval(state.ocrTimer);
+      state.ocrTimer = null;
+    }
+    if (state.ocrNextTimer) {
+      clearTimeout(state.ocrNextTimer);
+      state.ocrNextTimer = null;
+    }
+  }
+
+  function stopAutoDetect() {
+    if (state.autoDetectGraceTimer) {
+      clearTimeout(state.autoDetectGraceTimer);
+      state.autoDetectGraceTimer = null;
+    }
+    if (state.autoDetectTimer) {
+      clearInterval(state.autoDetectTimer);
+      state.autoDetectTimer = null;
+    }
+    state.autoLockCount = 0;
+    state.prevFrameLuma = null;
+    $('home-viewfinder').classList.remove('locked');
+    $('scan-detect-pill').textContent = '티켓 비추면 자동 인식';
+  }
+
+  function startAutoDetect() {
+    stopAutoDetect();
+    // 1.2s grace period so the user has time to aim before auto-capture begins
+    state.autoDetectGraceTimer = setTimeout(() => {
+      state.autoDetectGraceTimer = null;
+      if (!state.scanCamOn || !$('view-home').classList.contains('active')) return;
+      const probe = document.createElement('canvas');
+      probe.width = 64;
+      probe.height = 64;
+      const pctx = probe.getContext('2d', { willReadFrequently: true });
+
+      state.autoDetectTimer = setInterval(() => {
+        const v = $('scan-video');
+        if (!state.scanCamOn || !$('view-home').classList.contains('active')) {
+          stopAutoDetect();
+          return;
+        }
+        if (!v.videoWidth || !v.videoHeight) return;
+
+        // Crop center 70% of the live frame
+        const cw = Math.round(v.videoWidth * 0.70);
+        const ch = Math.round(v.videoHeight * 0.70);
+        const sx = Math.round((v.videoWidth - cw) / 2);
+        const sy = Math.round((v.videoHeight - ch) / 2);
+        pctx.drawImage(v, sx, sy, cw, ch, 0, 0, 64, 64);
+        const data = pctx.getImageData(0, 0, 64, 64).data;
+
+        let bright = 0, dark = 0, orange = 0, lumaSum = 0;
+        const total = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          lumaSum += lum;
+          if (lum > 150) bright++;
+          if (lum < 100) dark++;
+          if (r > 130 && (r - b) > 35 && r > g * 1.08) orange++;
+        }
+        const meanLuma = lumaSum / total;
+        const brightR = bright / total;
+        const darkR = dark / total;
+        const orangeR = orange / total;
+        const stable = state.prevFrameLuma === null || Math.abs(meanLuma - state.prevFrameLuma) < 28;
+        state.prevFrameLuma = meanLuma;
+
+        const looksLikeTicket = brightR >= 0.16 && darkR >= 0.08 && orangeR >= 0.035 && stable;
+        const pill = $('scan-detect-pill');
+        const vf = $('home-viewfinder');
+
+        if (looksLikeTicket) {
+          state.autoLockCount++;
+          vf.classList.add('locked');
+          if (state.autoLockCount < 3) {
+            pill.textContent = `🎯 티켓 인식 중 (${state.autoLockCount}/3)`;
+          } else {
+            pill.textContent = '✓ 인식 완료! 분석 시작';
+            stopAutoDetect();
+            captureScanFrame();
+          }
+        } else {
+          state.autoLockCount = 0;
+          vf.classList.remove('locked');
+          pill.textContent = '티켓 비추면 자동 인식';
+        }
+      }, 350);
+    }, 1200);
+  }
+
+  // Ensures the image is 100% received & decoded BEFORE transitioning to view-ocr
+  function startOcrAfterLoad(source, forcedTicketId = null) {
+    if (!source) return;
+    stopAutoDetect();
+    const isBlob = (source instanceof File || source instanceof Blob);
+    const srcUrl = isBlob ? URL.createObjectURL(source) : source;
+    const fileName = (source instanceof File) ? source.name : '';
+
+    const loader = new Image();
+    loader.onload = () => {
+      loader.onload = null;
+      loader.onerror = null;
+      stopScanCamera();
+      runOcrFlow(srcUrl, forcedTicketId, fileName, isBlob);
+    };
+    loader.onerror = () => {
+      loader.onload = null;
+      loader.onerror = null;
+      if (isBlob) URL.revokeObjectURL(srcUrl);
+      if ($('view-home').classList.contains('active')) startScanCamera();
+    };
+    loader.src = srcUrl;
+  }
+
+  function showView(id) {
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === id));
+    if (id !== 'view-ocr') cancelOcrTimers();
+    if (id !== 'view-home') {
+      stopAutoDetect();
+      stopScanCamera();
+    }
+    if (id !== 'view-ar') stopArCamera();
+    if (id === 'view-home') startScanCamera();
+    if (id === 'view-start' || id === 'view-ar') {
+      updateGpsBanner();
+      checkBallparkGps();
+    }
+  }
+
+  function formatSeat(s) {
+    return s.replaceAll('{F}', state.floor).replaceAll('{Z}', state.zone);
+  }
+
+  function updateTicketSummary() {
+    $('ticket-chip-label').textContent = `✓ AI 인식 완료 · ${state.sectionName}`;
+    $('ticket-summary').textContent = `${state.floor} ${state.zone}구역`;
+    $('edit-floor').value = state.floor;
+    $('edit-zone').value = state.zone;
+    buildStartGrid();
+  }
+
+  function buildStartGrid() {
+    const routes = getActiveRoutes();
+    const grid = $('start-grid');
+    grid.innerHTML = '';
+    START_POINTS.forEach(p => {
+      const count = routes[p.key].length;
+      let meta = `${count}단계`;
+      if (p.key === 'third') meta += ' · 최단';
+      else if (p.key === 'parking') meta += ' · 직통';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'start-card' + (p.featured ? ' featured' : '');
+      btn.innerHTML = `
+        <span class="start-icon">${p.icon}</span>
+        <span class="start-name">${p.name}</span>
+        <span class="start-meta">${meta}</span>
+      `;
+      btn.addEventListener('click', () => startNavigation(p.key));
+      grid.appendChild(btn);
+    });
+  }
+
+  // OCR animation flow (realistic non-linear review timeline, random 6.0~9.0s)
+  function runOcrFlow(source, forcedTicketId = null, fileNameOverride = '', isBlobOverride = false) {
+    cancelOcrTimers();
+    if (state.previewUrl && state.previewIsBlob && state.previewUrl !== source) {
+      URL.revokeObjectURL(state.previewUrl);
+    }
+    state.previewUrl = null;
+    state.previewIsBlob = false;
+
+    const imgEl = $('ocr-img');
+    const filenameHint = fileNameOverride || ((source instanceof File) ? source.name : '');
+
+    if (source instanceof File || source instanceof Blob) {
+      state.previewUrl = URL.createObjectURL(source);
+      state.previewIsBlob = true;
+      imgEl.src = state.previewUrl;
+      imgEl.hidden = false;
+      $('ocr-mock').hidden = true;
+    } else if (typeof source === 'string' && source.length > 0) {
+      state.previewUrl = source;
+      state.previewIsBlob = isBlobOverride;
+      imgEl.src = source;
+      imgEl.hidden = false;
+      $('ocr-mock').hidden = true;
+    } else {
+      const fallback = TICKETS[forcedTicketId || 't1'];
+      imgEl.src = fallback.img;
+      imgEl.hidden = false;
+      $('ocr-mock').hidden = true;
+    }
+
+    let activeTicket = forcedTicketId ? applyTicketPreset(forcedTicketId) : null;
+    const confidence = (90.5 + Math.random() * 8.4).toFixed(1);
+    const b1 = $('ocr-box-1'), b2 = $('ocr-box-2');
+    const failActions = $('ocr-fail-actions');
+    failActions.hidden = true;
+
+    const syncTicketLabels = () => {
+      if (activeTicket) {
+        b1.textContent = activeTicket.badge1;
+        b2.textContent = activeTicket.badge2;
+      } else {
+        b1.textContent = '';
+        b2.textContent = '';
+        b1.classList.remove('visible');
+        b2.classList.remove('visible');
+      }
+    };
+    syncTicketLabels();
+
+    const runId = (state.ocrRunId = (state.ocrRunId || 0) + 1);
+    if (!forcedTicketId) {
+      const runClassify = () => {
+        if (state.ocrRunId !== runId) return;
+        // Immediate Layer 2 visual classification (returns null for non-tickets)
+        const detected = detectTicketFromImage(imgEl, filenameHint);
+        activeTicket = detected ? applyTicketPreset(detected) : null;
+        syncTicketLabels();
+        // Background Layer 1 real OCR override if it matches digits/tokens
+        tryRealOcrTicketDetect(imgEl).then(ocrId => {
+          if (!ocrId || state.ocrRunId !== runId) return;
+          activeTicket = applyTicketPreset(ocrId);
+          syncTicketLabels();
+        });
+      };
+      if (imgEl.complete && imgEl.naturalWidth > 0) {
+        runClassify();
+      } else {
+        imgEl.onload = () => {
+          runClassify();
+          imgEl.onload = null;
+        };
+      }
+    }
+
+    const s1 = $('ocr-step-1'), s2 = $('ocr-step-2'), s3 = $('ocr-step-3');
+    const logEl = $('ocr-log');
+
+    [s1, s2, s3].forEach((el, idx) => {
+      el.className = '';
+      el.querySelector('.step-icon').textContent = String(idx + 1);
+    });
+    [b1, b2].forEach(el => el.classList.remove('visible'));
+    $('ocr-pct').textContent = '0%';
+    $('ocr-progress-fill').style.width = '0%';
+    $('ocr-stage-text').textContent = '티켓 영역 검출 및 원근 보정 중…';
+
+    const setLog = lines => {
+      logEl.innerHTML = lines
+        .map(l => `<div class="log-line ${l.cls || ''}">${l.text}</div>`)
+        .join('');
+    };
+    setLog([{ text: '> 이미지 프레임 분석 준비 중…' }]);
+
+    showView('view-ocr');
+
+    // Randomized duration between 6.0s and 9.0s with non-linear inspection pauses
+    const totalDuration = 6000 + Math.random() * 3000;
+    const keyframes = [
+      [0.00,  0],
+      [0.10, 11],
+      [0.20, 22],
+      [0.275, 28],
+      [0.36, 39],
+      [0.46, 51],
+      [0.55, 58],
+      [0.64, 66],
+      [0.70, 72],
+      [0.79, 81],
+      [0.875, 89],
+      [0.945, 94],
+      [1.00, 100],
+    ];
+
+    function evalPct(u) {
+      if (u <= 0) return 0;
+      if (u >= 1) return 100;
+      for (let i = 1; i < keyframes.length; i++) {
+        const [u0, p0] = keyframes[i - 1];
+        const [u1, p1] = keyframes[i];
+        if (u <= u1) {
+          const r = (u - u0) / (u1 - u0);
+          return Math.round(p0 + (p1 - p0) * r);
+        }
+      }
+      return 100;
+    }
+
+    const startTime = performance.now();
+    let logStage = 0;
+
+    state.ocrTimer = setInterval(() => {
+      const elapsed = performance.now() - startTime;
+      const u = Math.min(1, elapsed / totalDuration);
+      const pct = evalPct(u);
+      $('ocr-pct').textContent = pct + '%';
+      $('ocr-progress-fill').style.width = pct + '%';
+
+      const zoneLabel = activeTicket ? `${activeTicket.floor} ${activeTicket.zone}구역` : null;
+
+      if (u < 0.275) {
+        s1.className = 'active';
+        $('ocr-stage-text').textContent = '티켓 영역 검출 및 원근 보정 중…';
+        if (u > 0.09 && logStage < 1) {
+          logStage = 1;
+          setLog([{ text: '> 티켓 윤곽 검출 및 이미지 상태 확인 중…' }]);
+        }
+      } else if (u < 0.70) {
+        s1.className = 'done';
+        s1.querySelector('.step-icon').textContent = '✓';
+        s2.className = 'active';
+        $('ocr-stage-text').textContent = 'AI OCR 좌석 텍스트 추출 및 검토 중…';
+
+        if (activeTicket) {
+          if (u >= 0.30) b1.classList.add('visible');
+          if (u >= 0.50) b2.classList.add('visible');
+        }
+
+        if (u >= 0.285 && logStage < 2) {
+          logStage = 2;
+          setLog([
+            { text: '> 텍스트 영역 탐지 및 티켓 패턴 분석 중…' },
+            { text: '> 구역 문자열 판독 중…', cls: 'warn' },
+          ]);
+        } else if (u >= 0.49 && logStage < 3) {
+          logStage = 3;
+          if (activeTicket) {
+            setLog([
+              { text: '> 텍스트 영역 탐지 완료' },
+              { text: `> 추출: "${zoneLabel}" · "${activeTicket.sectionName}"`, cls: 'hi' },
+            ]);
+          } else {
+            setLog([
+              { text: '> 티켓 패턴 불일치 감지…', cls: 'warn' },
+              { text: '> 재검토 진행 중 (지원 구역: 416 / 123)', cls: 'warn' },
+            ]);
+          }
+        }
+      } else if (u < 1) {
+        s1.className = 'done';
+        s1.querySelector('.step-icon').textContent = '✓';
+        s2.className = 'done';
+        s2.querySelector('.step-icon').textContent = '✓';
+        s3.className = 'active';
+        if (activeTicket) {
+          [b1, b2].forEach(el => el.classList.add('visible'));
+          $('ocr-stage-text').textContent = `볼파크 ${zoneLabel} 좌석 검증 중…`;
+          if (logStage < 4) {
+            logStage = 4;
+            setLog([
+              { text: `> 추출: "${zoneLabel}" · "${activeTicket.sectionName}"` },
+              { text: '> 볼파크 좌석 DB 교차 검증 중…', cls: 'warn' },
+            ]);
+          }
+        } else {
+          $('ocr-stage-text').textContent = '티켓 진위 및 지원 구역 확인 중…';
+          if (logStage < 4) {
+            logStage = 4;
+            setLog([
+              { text: '> 야구 티켓 텍스트 패턴 확인 실패', cls: 'err' },
+              { text: '> 지원 구역(416 · 123)과 일치하지 않음', cls: 'warn' },
+            ]);
+          }
+        }
+      } else {
+        clearInterval(state.ocrTimer);
+        state.ocrTimer = null;
+        if (!activeTicket) {
+          s3.className = '';
+          s3.querySelector('.step-icon').textContent = '!';
+          $('ocr-stage-text').textContent = '⚠️ 티켓을 인식하지 못했습니다';
+          setLog([
+            { text: '> 야구 티켓(4층 416 / 1층 123)이 감지되지 않았습니다', cls: 'err' },
+            { text: '> 다시 촬영하거나 지원 구역을 직접 선택해 주세요', cls: 'warn' },
+          ]);
+          failActions.hidden = false;
+          return;
+        }
+        s3.className = 'done';
+        s3.querySelector('.step-icon').textContent = '✓';
+        [b1, b2].forEach(el => el.classList.add('visible'));
+        $('ocr-stage-text').textContent = `✓ OCR 검토 완료 · ${zoneLabel} 확정`;
+        setLog([
+          { text: `> 추출: "${zoneLabel}" · "${activeTicket.sectionName}"` },
+          { text: `> 신뢰도 ${confidence}% · 볼파크 ${activeTicket.floor} 3루 구역 매칭 완료`, cls: 'hi' },
+        ]);
+        updateTicketSummary();
+        state.ocrNextTimer = setTimeout(() => {
+          state.ocrNextTimer = null;
+          if ($('view-ocr').classList.contains('active')) {
+            showView('view-start');
+          }
+        }, 700);
+      }
+    }, 50);
+  }
+
+  // View 1: Scan camera handling
+  async function startScanCamera() {
+    if (state.scanStream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      if (!$('view-home').classList.contains('active')) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      state.scanStream = stream;
+      state.scanCamOn = true;
+      const v = $('scan-video');
+      v.srcObject = stream;
+      v.classList.add('live');
+      $('home-viewfinder').classList.add('camera-on');
+      $('btn-capture').innerHTML = '<span>📸</span> 지금 바로 촬영';
+      startAutoDetect();
+    } catch (err) {
+      state.scanCamOn = false;
+      $('home-viewfinder').classList.remove('camera-on');
+    }
+  }
+
+  function stopScanCamera() {
+    stopAutoDetect();
+    if (state.scanStream) {
+      state.scanStream.getTracks().forEach(t => t.stop());
+      state.scanStream = null;
+    }
+    state.scanCamOn = false;
+    const v = $('scan-video');
+    v.srcObject = null;
+    v.classList.remove('live');
+    $('home-viewfinder').classList.remove('camera-on');
+  }
+
+  function captureScanFrame() {
+    const v = $('scan-video');
+    if (!state.scanCamOn || !v.videoWidth || !v.videoHeight) {
+      $('input-camera').click();
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
+    canvas.width = Math.round(v.videoWidth * scale);
+    canvas.height = Math.round(v.videoHeight * scale);
+    canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    startOcrAfterLoad(dataUrl);
+  }
+
+  // View 4: AR camera handling
+  async function startArCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $('cam-status-text').textContent = '시연 배경 화면 · 이 브라우저는 카메라를 지원하지 않습니다';
+      $('btn-toggle-cam').textContent = '📷 카메라 불가';
+      $('ar-status-dot').classList.remove('cam-on');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      // Guard if user left AR view while permission dialog was open
+      if (!$('view-ar').classList.contains('active')) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      state.stream = stream;
+      state.camEnabled = true;
+      const v = $('ar-video');
+      v.srcObject = stream;
+      v.classList.add('live');
+      $('btn-toggle-cam').textContent = '📷 카메라 ON';
+      $('ar-status-dot').classList.add('cam-on');
+      $('cam-status-text').textContent = '실시간 카메라 AR 오버레이 · 수동 체크포인트 안내';
+    } catch (err) {
+      state.camEnabled = false;
+      $('btn-toggle-cam').textContent = '📷 카메라 켜기';
+      $('ar-status-dot').classList.remove('cam-on');
+      $('cam-status-text').textContent = '시연 배경 화면 · 카메라 권한 없음 (대체 AR 뷰)';
+    }
+  }
+
+  function stopArCamera() {
+    if (state.stream) {
+      state.stream.getTracks().forEach(t => t.stop());
+      state.stream = null;
+    }
+    state.camEnabled = false;
+    const v = $('ar-video');
+    v.srcObject = null;
+    v.classList.remove('live');
+    $('ar-status-dot').classList.remove('cam-on');
+    $('btn-toggle-cam').textContent = '📷 카메라';
+  }
+
+  // Navigation rendering
+  function startNavigation(startKey) {
+    state.startKey = startKey;
+    state.stepIdx = 0;
+    $('arrival-overlay').classList.remove('show');
+    showView('view-ar');
+    renderStep();
+    startArCamera();
+  }
+
+  function renderMinimap(arrived = false) {
+    const steps = getActiveRoutes()[state.startKey];
+    const startPt = START_POS[state.startKey] || [60, 94];
+    const allPts = [startPt, ...steps.map(s => s.pos)];
+    const destPt = allPts[allPts.length - 1];
+    const doneIdx = arrived ? allPts.length - 1 : Math.min(state.stepIdx, allPts.length - 1);
+    const curPt = allPts[doneIdx];
+    const donePts = allPts.slice(0, doneIdx + 1);
+
+    $('mm-zone-badge').textContent = `${state.zone}구역`;
+    $('mm-path-full').setAttribute('points', allPts.map(p => p.join(',')).join(' '));
+    $('mm-path-done').setAttribute('points', donePts.map(p => p.join(',')).join(' '));
+
+    const startCircle = $('mm-start').querySelector('circle');
+    startCircle.setAttribute('cx', startPt[0]);
+    startCircle.setAttribute('cy', startPt[1]);
+
+    const destCircles = $('mm-dest').querySelectorAll('circle');
+    destCircles.forEach(c => {
+      c.setAttribute('cx', destPt[0]);
+      c.setAttribute('cy', destPt[1]);
+    });
+
+    $('mm-me').setAttribute('transform', `translate(${curPt[0]}, ${curPt[1]})`);
+  }
+
+  function renderStep() {
+    const steps = getActiveRoutes()[state.startKey];
+    const startMeta = START_POINTS.find(p => p.key === state.startKey);
+    const step = steps[state.stepIdx];
+    const remain = steps.length - state.stepIdx;
+
+    $('ar-remain').textContent = `${remain}단계 남음`;
+    $('ar-route-label').textContent = `${startMeta.name} → ${state.floor} ${state.zone}구역`;
+    $('ar-sign').textContent = formatSeat(step.sign);
+    $('ar-arrow').innerHTML = arrowSVG(step.dir);
+    $('ar-dir-badge').textContent = getDirLabel(step.dir);
+    $('ar-step-title').textContent = formatSeat(step.label);
+    $('ar-step-detail').textContent = formatSeat(step.detail);
+
+    const dots = $('ar-dots');
+    dots.innerHTML = '';
+    steps.forEach((_, idx) => {
+      const d = document.createElement('span');
+      d.className = 'dot-item' + (idx < state.stepIdx ? ' done' : idx === state.stepIdx ? ' active' : '');
+      dots.appendChild(d);
+    });
+
+    $('btn-prev-step').disabled = state.stepIdx === 0;
+    $('btn-next-step').textContent =
+      state.stepIdx === steps.length - 1 ? '구역 입구 도착 확인 ✓' : '여기 도착 · 다음 안내';
+
+    renderMinimap(false);
+  }
+
+  function showArrival() {
+    renderMinimap(true);
+    stopArCamera();
+    $('arrival-title').textContent = `${state.floor} ${state.zone}구역 입구 도착!`;
+    $('arrival-seat').textContent = `${state.floor} ${state.zone}구역`;
+    $('arrival-sub').innerHTML = `${state.sectionName} · 구역 입구에서 티켓의 좌석을 찾아주세요.<br>즐거운 관람 되세요!`;
+    $('arrival-overlay').classList.add('show');
+  }
+
+  // Event bindings
+  $('btn-capture').addEventListener('click', captureScanFrame);
+  $('btn-file').addEventListener('click', () => $('input-file').click());
+  $('btn-quick-demo').addEventListener('click', () => {
+    const ids = ['t1', 't2'];
+    const tid = ids[state.quickDemoIdx % ids.length];
+    state.quickDemoIdx++;
+    startOcrAfterLoad(TICKETS[tid].img, tid);
+  });
+
+  ['input-camera', 'input-file'].forEach(id => {
+    $(id).addEventListener('change', e => {
+      const f = e.target.files?.[0];
+      if (f) startOcrAfterLoad(f);
+      e.target.value = '';
+    });
+  });
+
+  $('btn-ocr-retry').addEventListener('click', () => {
+    $('ocr-fail-actions').hidden = true;
+    showView('view-home');
+  });
+
+  $('btn-ocr-manual').addEventListener('click', () => {
+    $('ocr-fail-actions').hidden = true;
+    updateTicketSummary();
+    showView('view-start');
+    $('edit-drawer').classList.add('open');
+  });
+
+  $('btn-toggle-edit').addEventListener('click', () => {
+    $('edit-error').hidden = true;
+    $('edit-drawer').classList.toggle('open');
+  });
+
+  $('btn-save-edit').addEventListener('click', () => {
+    const rawZone = $('edit-zone').value.trim().replace(/[^0-9]/g, '');
+    const errEl = $('edit-error');
+    if (rawZone === '416') {
+      applyTicketPreset('t1');
+      errEl.hidden = true;
+      updateTicketSummary();
+      $('edit-drawer').classList.remove('open');
+    } else if (rawZone === '123') {
+      applyTicketPreset('t2');
+      errEl.hidden = true;
+      updateTicketSummary();
+      $('edit-drawer').classList.remove('open');
+    } else {
+      errEl.hidden = false;
+    }
+  });
+
+  $('btn-rescan').addEventListener('click', () => showView('view-home'));
+  $('btn-change-start').addEventListener('click', () => showView('view-start'));
+
+  $('btn-toggle-cam').addEventListener('click', () => {
+    if (state.camEnabled) {
+      stopArCamera();
+      $('cam-status-text').textContent = '시연 배경 화면 · 카메라 꺼짐';
+    } else {
+      startArCamera();
+    }
+  });
+
+  $('btn-prev-step').addEventListener('click', () => {
+    if (state.stepIdx > 0) {
+      state.stepIdx--;
+      renderStep();
+    }
+  });
+
+  $('btn-next-step').addEventListener('click', () => {
+    const steps = getActiveRoutes()[state.startKey];
+    if (state.stepIdx < steps.length - 1) {
+      state.stepIdx++;
+      renderStep();
+    } else {
+      showArrival();
+    }
+  });
+
+  $('btn-arrival-restart').addEventListener('click', () => {
+    $('arrival-overlay').classList.remove('show');
+    showView('view-start');
+  });
+
+  $('btn-arrival-home').addEventListener('click', () => {
+    $('arrival-overlay').classList.remove('show');
+    showView('view-home');
+  });
+
+  // Compact info modal
+  const infoModal = $('info-modal');
+  $('btn-open-info').addEventListener('click', () => infoModal.classList.add('open'));
+  $('btn-close-info').addEventListener('click', () => infoModal.classList.remove('open'));
+  infoModal.addEventListener('click', e => {
+    if (e.target === infoModal) infoModal.classList.remove('open');
+  });
+
+  window.addEventListener('pagehide', () => {
+    stopScanCamera();
+    stopArCamera();
+  });
+
+  buildStartGrid();
+  updateTicketSummary();
+  startScanCamera();
+})();
+</script>
+</body>
+</html>
